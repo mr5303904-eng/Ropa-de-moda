@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Control Ropa</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:0 auto;max-width:760px;padding:16px;background:#f6f5f2;color:#222}
+section{background:#fff;border-radius:10px;padding:14px;margin:12px 0}
+input,select,button{font:inherit;padding:9px;margin:4px 0;width:100%;box-sizing:border-box;border:1px solid #ccc;border-radius:6px}
+button{background:#234e45;color:#fff;border:0}
+button:disabled{opacity:.5}
+nav{display:flex;gap:6px;flex-wrap:wrap}nav button{width:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}td,th{padding:6px;border-bottom:1px solid #eee;text-align:left}
+.tabla{overflow-x:auto}[hidden]{display:none}#msg{min-height:1.4em;font-weight:600}
+</style>
+</head>
+<body>
+<h1>Control Ropa</h1>
+<p id="msg" role="status"></p>
+
+<section id="login">
+<form id="fLogin">
+<input name="url" type="url" placeholder="URL de Apps Script (termina en /exec)" required>
+<input name="usuario" placeholder="Usuario" required>
+<input name="clave" type="password" placeholder="Clave" required>
+<button>Entrar</button>
+</form>
+</section>
+
+<div id="app" hidden>
+<nav><button data-v="panel">Panel</button><button data-v="productos">Productos</button><button data-v="compras">Compras</button><button data-v="ventas">Ventas</button><button id="refrescar">Actualizar</button></nav>
+
+<section data-s="panel"><h2>Resumen</h2><div id="resumen"></div><h3>Inventario</h3><div class="tabla"><table id="inventario"></table></div></section>
+
+<section data-s="productos" hidden><h2>Nuevo producto</h2>
+<form data-a="producto">
+<input name="nombre" placeholder="Nombre" required>
+<input name="categoria" placeholder="Categoría" required>
+<input name="precio" type="number" min="0" step="0.01" placeholder="Precio de venta" required>
+<input name="tallas" placeholder="Tallas separadas por coma: M, G" required>
+<input name="colores" placeholder="Colores separados por coma: Negro, Gris" required>
+<button>Guardar producto</button>
+</form></section>
+
+<section data-s="compras" hidden><h2>Nueva compra</h2>
+<form data-a="compra">
+<select name="varianteId" class="variantes" required></select>
+<input name="proveedor" placeholder="Proveedor" required>
+<input name="cantidad" type="number" min="1" step="1" placeholder="Piezas" required>
+<input name="costo" type="number" min="0" step="0.01" placeholder="Costo unitario" required>
+<button>Registrar compra</button>
+</form><h3>Pendientes de recibir</h3><div class="tabla"><table id="pendientes"></table></div></section>
+
+<section data-s="ventas" hidden><h2>Nueva venta</h2>
+<form data-a="venta">
+<select name="varianteId" class="variantes" required></select>
+<input name="cantidad" type="number" min="1" step="1" placeholder="Cantidad" required>
+<input name="precio" type="number" min="0" step="0.01" placeholder="Precio por pieza" required>
+<input name="cliente" placeholder="Cliente (opcional)">
+<select name="canal"><option>Venta directa</option><option>Facebook</option><option>WhatsApp</option><option>Envío</option></select>
+<select name="pago"><option>Efectivo</option><option>Transferencia</option><option>Tarjeta</option></select>
+<button>Registrar venta</button>
+</form></section>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+let sesion, db;
+const dinero = n => Number(n).toLocaleString('es-MX', {style:'currency', currency:'MXN'});
+const esc = v => String(v).replace(/[&<>"']/g, c => '&#' + c.charCodeAt(0) + ';');
+
+async function api(accion, datos) {
+  // Sin cabeceras personalizadas para evitar el bloqueo CORS de Apps Script
+  const r = await fetch(sesion.url, {method:'POST', body:JSON.stringify({usuario:sesion.usuario, clave:sesion.clave, accion, datos})});
+  const j = await r.json();
+  if (!j.ok) throw new Error(j.error);
+  return j.resultado;
+}
+
+async function cargar() { db = await api('datos'); pintar(); }
+
+function nombre(id) {
+  const v = db.Variantes.find(x => x.id === id), p = db.Productos.find(x => x.id === v.productoId);
+  return `${p.nombre} ${v.talla} ${v.color}`;
+}
+
+function pintar() {
+  const stock = id => db.Lotes.filter(l => l.varianteId === id).reduce((s, l) => s + Number(l.disponible), 0);
+  const hoy = new Date().toDateString();
+  const suma = (a, c) => a.reduce((s, x) => s + Number(x[c]), 0);
+  const deHoy = db.Ventas.filter(v => new Date(v.fecha).toDateString() === hoy);
+  $('#resumen').innerHTML = `<p>Ventas de hoy: <b>${dinero(deHoy.reduce((s, v) => s + v.cantidad * v.precio, 0))}</b></p>
+    <p>Ganancia bruta de hoy: <b>${dinero(suma(deHoy, 'ganancia'))}</b></p>
+    <p>Ganancia bruta total: <b>${dinero(suma(db.Ventas, 'ganancia'))}</b></p>`;
+  $('#inventario').innerHTML = '<tr><th>Producto</th><th>Existencia</th></tr>' +
+    db.Variantes.map(v => `<tr><td>${esc(nombre(v.id))}</td><td>${stock(v.id)}${stock(v.id) <= 2 ? ' ⚠️' : ''}</td></tr>`).join('');
+  document.querySelectorAll('.variantes').forEach(s => {
+    const antes = s.value;
+    s.innerHTML = '<option value="">Elige producto</option>' + db.Variantes.map(v => `<option value="${esc(v.id)}">${esc(nombre(v.id))}</option>`).join('');
+    s.value = antes;
+  });
+  $('#pendientes').innerHTML = db.Lotes.filter(l => l.estado === 'pendiente')
+    .map(l => `<tr><td>${esc(nombre(l.varianteId))}<br>${esc(l.cantidad)} pzas · ${esc(l.proveedor)}</td><td><button data-lote="${esc(l.id)}">Recibir</button></td></tr>`).join('') || '<tr><td>Nada pendiente</td></tr>';
+}
+
+async function hacer(boton, tarea, exito) {
+  boton.disabled = true; $('#msg').textContent = 'Procesando…';
+  try { await tarea(); $('#msg').textContent = exito; }
+  catch (e) { $('#msg').textContent = 'Error: ' + e.message + '. Revisa los datos con "Actualizar" antes de repetir.'; }
+  boton.disabled = false;
+}
+
+$('#fLogin').onsubmit = e => {
+  e.preventDefault();
+  sesion = Object.fromEntries(new FormData(e.target));
+  hacer(e.submitter, async () => {
+    await cargar();
+    try { localStorage.setItem('url', sesion.url); } catch {}
+    $('#login').hidden = true; $('#app').hidden = false;
+  }, '');
+};
+try { $('#fLogin').url.value = localStorage.getItem('url') || ''; } catch {}
+
+document.querySelectorAll('form[data-a]').forEach(f => f.onsubmit = e => {
+  e.preventDefault();
+  hacer(e.submitter, async () => { await api(f.dataset.a, Object.fromEntries(new FormData(f))); f.reset(); await cargar(); }, 'Guardado ✓');
+});
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.v) document.querySelectorAll('[data-s]').forEach(s => s.hidden = s.dataset.s !== b.dataset.v);
+  if (b.dataset.lote) hacer(b, async () => { await api('recibir', {loteId:b.dataset.lote}); await cargar(); }, 'Mercancía recibida ✓');
+  if (b.id === 'refrescar') hacer(b, cargar, 'Actualizado ✓');
+});
+
+// Actualiza cada 30 s para ver los cambios de la otra persona
+setInterval(() => { if (db) cargar().catch(() => {}); }, 30000);
+</script>
+</body>
+</html>
